@@ -17,13 +17,21 @@
 #define LOG_TAG "BTAudioHw"
 
 #include <android-base/logging.h>
+#include <android/binder_process.h>
+#include <android/binder_status.h>
 #include <hardware/hardware.h>
 #include <malloc.h>
+#include <mutex>
 #include <string.h>
 #include <system/audio.h>
 
 #include "stream_apis.h"
 #include "utils.h"
+
+// [cannon] 实现在 android.hardware.bluetooth.audio-impl 里：注册 AIDL
+// android.hardware.bluetooth.audio.IBluetoothAudioProviderFactory/default。
+extern "C" __attribute__((visibility("default"))) binder_status_t
+createIBluetoothAudioProviderFactory();
 
 using ::android::bluetooth::audio::utils::GetAudioParamString;
 using ::android::bluetooth::audio::utils::ParseAudioParams;
@@ -164,6 +172,28 @@ static int adev_open(const hw_module_t* module, const char* name, hw_device_t** 
   if (strcmp(name, AUDIO_HARDWARE_INTERFACE) != 0) {
     return -EINVAL;
   }
+
+  // [cannon] MTK 的 audio HAL 自己不会注册 AIDL IBluetoothAudioProviderFactory，
+  // 但 /vendor/etc/vintf/manifest/bluetooth_audio.xml 里声明了它。BT 栈的
+  // is_aidl_available() 走 AServiceManager_isDeclared()，因此返回 true，接着
+  // audio/aidl/a2dp/client_interface_aidl.cc 的 FetchAudioProvider() 用
+  // AServiceManager_waitForService() 永久阻塞，把 bt_main_thread 卡死，
+  // 蓝牙开关永远停在 TURNING_ON。
+  // 在 HAL 进程内注册：会话状态和 audio.bluetooth.default 同进程，A2DP/HFP 才能用。
+  static std::once_flag register_provider_factory_once;
+  std::call_once(register_provider_factory_once, [] {
+    // MTK 的 audio HAL 是 32 位 HIDL 进程，线程都 join 在 hwbinder/vndbinder 上，
+    // /dev/binder 一个线程都没有。注册上去的 AIDL 服务没人应答，客户端会卡在
+    // AIBinder_associateClass -> getInterfaceDescriptor 的同步事务里，所以必须自己起线程池。
+    ABinderProcess_setThreadPoolMaxThreadCount(2);
+    ABinderProcess_startThreadPool();
+    binder_status_t status = createIBluetoothAudioProviderFactory();
+    if (status != STATUS_OK) {
+      LOG(ERROR) << "createIBluetoothAudioProviderFactory failed: " << status;
+    } else {
+      LOG(INFO) << "BluetoothAudioProviderFactory registered";
+    }
+  });
 
   auto bluetooth_audio_device = new BluetoothAudioDevice{};
   struct audio_hw_device* adev = &bluetooth_audio_device->audio_device_;

@@ -44,6 +44,8 @@ cc_library_shared {
         "libfmq",
         "liblog",
         "libutils",
+        // [cannon] 提供 createIBluetoothAudioProviderFactory()，见 audio_bluetooth_hw.cc
+        "android.hardware.bluetooth.audio-impl",
         // HIDL dependencies
         "android.hardware.bluetooth.audio@2.0",
         "android.hardware.bluetooth.audio@2.1",
