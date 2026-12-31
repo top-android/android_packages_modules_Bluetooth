@@ -53,6 +53,7 @@
 #include "osi/include/allocator.h"
 #include "osi/include/fixed_queue.h"
 #include "osi/include/wakelock.h"
+#include "stack/include/a2dp_aac.h"
 #include "stack/include/a2dp_api.h"
 #include "stack/include/a2dp_codec_api.h"
 #include "stack/include/a2dp_sbc_constants.h"
@@ -551,6 +552,15 @@ static void btif_a2dp_source_start_session_delayed(const RawAddress& peer_addres
             .codec_config = a2dp_codec_config->getCodecConfig(),
     };
     a2dp_codec_config->copyOutOtaCodecConfig(config.codec_specific_information_elements);
+    if (a2dp_codec_config->codecIndex() == BTAV_A2DP_CODEC_INDEX_SOURCE_AAC) {
+      // Cap the bit rate so that an encoded AAC frame fits in the MTU,
+      // as the software encoder does.
+      int max_bitrate = A2DP_ComputeMaxBitRateAac(
+              config.codec_specific_information_elements, config.peer_mtu);
+      if (max_bitrate > 0 && max_bitrate < config.codec_bitrate) {
+        config.codec_bitrate = max_bitrate;
+      }
+    }
 
     log::debug("{}", config.ToString());
 
@@ -719,6 +729,9 @@ static void btif_a2dp_source_encoder_user_config_update_event(
     }
   }
   if (success && restart_output) {
+    if (!peer_address.IsEmpty() && peer_address == btif_av_source_active_peer()) {
+      btif_a2dp_source_end_session(peer_address);
+    }
     // Codec reconfiguration is in progress, and it is safe to unlock since
     // remaining tasks like starting audio session and reporting new codec
     // will be handled by BTA_AV_RECONFIG_EVT later.
@@ -728,14 +741,8 @@ static void btif_a2dp_source_encoder_user_config_update_event(
   if (!success) {
     log::error("cannot update codec user configuration(s)");
   }
-  if (!peer_address.IsEmpty() && peer_address == btif_av_source_active_peer()) {
-    // No more actions needed with remote, and if succeed, user had changed the
-    // config like the bits per sample only. Let's resume the session now.
-    btif_a2dp_source_start_session(peer_address, std::move(peer_ready_promise));
-  } else {
-    // Unlock for non-active peer
-    peer_ready_promise.set_value();
-  }
+
+  peer_ready_promise.set_value();
 }
 
 void btif_a2dp_source_feeding_update_req(const btav_a2dp_codec_config_t& codec_audio_config) {
